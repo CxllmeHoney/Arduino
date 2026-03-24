@@ -1,0 +1,113 @@
+#define BLYNK_TEMPLATE_ID ""
+#define BLYNK_TEMPLATE_NAME ""
+#define BLYNK_AUTH_TOKEN ""
+
+#include <ESP8266WiFi.h>
+#include <BlynkSimpleEsp8266.h>
+#include <DHT.h>
+
+// ข้อมูล WiFi ของคุณ
+char ssid[] = "";
+char pass[] = "";
+
+// กำหนดขาอุปกรณ์
+#define RELAY_PIN D1
+#define DHTPIN D2       // ขาของเซ็นเซอร์อุณหภูมิ
+#define TRIG_PIN D5     // ขาส่งคลื่นเสียง HC-SR04
+#define ECHO_PIN D6     // ขารับคลื่นเสียง HC-SR04
+
+#define DHTTYPE DHT11   // ชนิดของเซ็นเซอร์
+DHT dht(DHTPIN, DHTTYPE);
+
+BlynkTimer timer;
+bool isAutoMode = false; // สถานะโหมด (false = Manual, true = Auto)
+
+// -----------------------------------------------------
+// 1. รับค่าปุ่ม "สลับโหมด" (Datastream V0)
+// -----------------------------------------------------
+BLYNK_WRITE(V0) {
+  isAutoMode = (param.asInt() == 1);
+  if(isAutoMode) Serial.println("--- Mode: AUTO ---");
+  else Serial.println("--- Mode: MANUAL ---");
+}
+
+// -----------------------------------------------------
+// 2. รับคำสั่งปุ่ม "เปิด-ปิดไฟ" (Datastream V1)
+// -----------------------------------------------------
+BLYNK_WRITE(V1) {
+  if (!isAutoMode) {  // สั่งได้เฉพาะตอนอยู่โหมด Manual
+    int pinValue = param.asInt(); 
+    if (pinValue == 1) {
+      digitalWrite(RELAY_PIN, LOW);  // ไฟติด
+    } else {
+      digitalWrite(RELAY_PIN, HIGH); // ไฟดับ
+    }
+  }
+}
+
+// -----------------------------------------------------
+// 3. ฟังก์ชันเซ็นเซอร์ระยะทาง (ทำทุกๆ 0.5 วินาที)
+// -----------------------------------------------------
+void checkDistance() {
+  long duration, distance;
+  digitalWrite(TRIG_PIN, LOW);
+  delayMicroseconds(2);
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG_PIN, LOW);
+  
+  duration = pulseIn(ECHO_PIN, HIGH);
+  distance = (duration / 2) / 29.1;
+  
+  if (isAutoMode) {
+    if (distance > 0 && distance < 50) {
+      digitalWrite(RELAY_PIN, LOW);  // ไฟติด
+      Blynk.virtualWrite(V1, 1);     // อัปเดตปุ่มในแอปเป็น ON
+    } else {
+      digitalWrite(RELAY_PIN, HIGH); // ไฟดับ
+      Blynk.virtualWrite(V1, 0);     // อัปเดตปุ่มในแอปเป็น OFF
+    }
+  }
+}
+
+// -----------------------------------------------------
+// 4. ฟังก์ชันอ่านอุณหภูมิและความชื้น (ทำทุกๆ 2 วินาที)
+// -----------------------------------------------------
+void sendSensor() {
+  float h = dht.readHumidity();
+  float t = dht.readTemperature();
+
+  if (isnan(h) || isnan(t)) {
+    Serial.println("Failed to read from DHT sensor!");
+    return;
+  }
+  
+  Blynk.virtualWrite(V2, t); // ส่งอุณหภูมิไป V2
+  Blynk.virtualWrite(V3, h); // ส่งความชื้นไป V3
+}
+
+void setup() {
+  Serial.begin(115200);
+  
+  pinMode(RELAY_PIN, OUTPUT);
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+  
+  digitalWrite(RELAY_PIN, HIGH); // ปิดไฟตอนเริ่ม
+  
+  Blynk.begin(BLYNK_AUTH_TOKEN, ssid, pass);
+  dht.begin();
+  
+  // ซิงค์ปุ่มบนแอปให้ตรงกันตอนเปิดเครื่อง
+  Blynk.virtualWrite(V0, 0); 
+  Blynk.virtualWrite(V1, 0); 
+  
+  // ตั้งตารางเวลาการทำงาน
+  timer.setInterval(500L, checkDistance); // เช็คระยะทางทุกครึ่งวิ
+  timer.setInterval(2000L, sendSensor);   // ส่งอุณหภูมิทุก 2 วิ
+}
+
+void loop() {
+  Blynk.run();
+  timer.run();
+}
